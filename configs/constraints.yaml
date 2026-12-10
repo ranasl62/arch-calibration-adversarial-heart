@@ -1,0 +1,56 @@
+# Clinical feasibility projector. Report attacks with and without these rules.
+
+immutable_features:
+  - age
+  - sex
+
+# Cohort support on the Cleveland complete-case table (identity on clean rows).
+plausible_ranges:
+  trestbps: [94, 200]
+  chol: [126, 564]
+  thalach: [71, 202]
+  oldpeak: [0.0, 6.2]
+
+# Relative L∞ boxes around the clean reference (intersected with plausible_ranges).
+# These are what actually bind cholesterol-scale moves on this cohort.
+relative_bounds:
+  trestbps: 25
+  chol: 30
+  thalach: 20
+  oldpeak: 1.5
+
+integer_features:
+  - age
+  - trestbps
+  - chol
+  - thalach
+  - ca
+
+categorical_features:
+  - sex
+  - cp
+  - fbs
+  - restecg
+  - exang
+  - slope
+  - thal
+
+# Cleveland codebooks. Snap categorical / discrete fields to these sets.
+categorical_codebooks:
+  sex: [0, 1]
+  cp: [1, 2, 3, 4]
+  fbs: [0, 1]
+  restecg: [0, 1, 2]
+  exang: [0, 1]
+  slope: [1, 2, 3]
+  ca: [0, 1, 2, 3]
+  thal: [3, 6, 7]
+
+consistency_rules:
+  - name: max_hr_vs_age
+    description: "thalach should not exceed approximate age-predicted max HR"
+    expression: "thalach <= 220 - age"
+
+report_modes:
+  - constrained
+  - unconstrained
