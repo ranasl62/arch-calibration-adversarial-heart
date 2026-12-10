@@ -1,0 +1,34 @@
+# Experiment schedule. Freeze analysis plan before running.
+
+data:
+  primary: uci_heart_disease
+  external: brfss_cvd_indicators
+  splits_dir: data/splits
+  seed: 42
+  stratify_by: target
+
+poisoning:
+  rates: [0.01, 0.05, 0.10]
+  modes:
+    - label_flip
+    - feature_trigger
+
+evasion:
+  settings:
+    - black_box
+    - white_box
+  constraint_modes:
+    - constrained
+    - unconstrained
+  # Implementation notes (research eval):
+  # - LR / NN: constrained projected-gradient style
+  # - Trees: constrained search-based (e.g., ART tabular wrappers + projector)
+
+defenses:
+  config: configs/defenses.yaml
+  run: [C0, C1, C2, C3, C4, C5]
+
+analysis:
+  primary_contrast: [C0, C5]
+  significance: paired_bootstrap
+  multiple_comparison: holm

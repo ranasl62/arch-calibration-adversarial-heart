@@ -1,0 +1,66 @@
+# Defense configurations C0–C5 (matched ablations).
+# Clinical tabular CVD risk models — research evaluation only.
+
+configurations:
+  C0:
+    name: no_defense
+    plausibility_validation: false
+    adversarial_training: false
+    calibration_drift_monitor: false
+    risk_controlled_abstention: false
+
+  C1:
+    name: plausibility_validation
+    plausibility_validation: true
+    adversarial_training: false
+    calibration_drift_monitor: false
+    risk_controlled_abstention: false
+
+  C2:
+    name: adversarial_training
+    plausibility_validation: false
+    adversarial_training: true
+    calibration_drift_monitor: false
+    risk_controlled_abstention: false
+
+  C3:
+    name: calibration_drift_monitor
+    plausibility_validation: false
+    adversarial_training: false
+    calibration_drift_monitor: true
+    risk_controlled_abstention: false
+    drift:
+      method: ks
+      score_distribution: predicted_risk
+      alpha: 0.05
+
+  C4:
+    name: risk_controlled_abstention
+    plausibility_validation: false
+    adversarial_training: false
+    calibration_drift_monitor: false
+    risk_controlled_abstention: true
+    abstention:
+      policy: selective_risk
+      target_risk: 0.05
+
+  C5:
+    name: full_stack
+    plausibility_validation: true
+    adversarial_training: true
+    calibration_drift_monitor: true
+    risk_controlled_abstention: true
+    drift:
+      method: ks
+      score_distribution: predicted_risk
+      alpha: 0.05
+    abstention:
+      policy: selective_risk
+      target_risk: 0.05
+
+primary_contrast:
+  control: C0
+  treatment: C5
+  metrics:
+    - asr
+    - ece
