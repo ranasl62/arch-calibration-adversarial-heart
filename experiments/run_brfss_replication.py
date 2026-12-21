@@ -20,9 +20,14 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from arch.attacks.evasion import batched_hill_climb_attack  # noqa: E402
 from arch.attacks.poisoning import feature_trigger_poison, label_flip_poison  # noqa: E402
-from arch.constraints.projector import load_constraint_config, project_features  # noqa: E402
+from arch.constraints.projector import load_constraint_config  # noqa: E402
 from arch.data.io import load_brfss_external  # noqa: E402
-from arch.defenses.stack import apply_defense, asr_with_defense, margin_for_coverage  # noqa: E402
+from arch.defenses.stack import (  # noqa: E402
+    apply_defense,
+    asr_with_defense,
+    margin_for_coverage,
+    noise_augment,
+)
 from arch.evaluation.metrics import expected_calibration_error, summarize_predictions  # noqa: E402
 from arch.evaluation.stats import holm_adjust, mcnemar_exact, wilson_interval  # noqa: E402
 from arch.models.baselines import (  # noqa: E402
@@ -164,20 +169,13 @@ def run_evasion(data, models, thresholds, config, sample, args) -> tuple[pd.Data
     return pd.DataFrame(rows), pd.DataFrame(paired)
 
 
-def adversarial_augment(data, config, seed) -> tuple[np.ndarray, np.ndarray]:
-    x_train, y_train = data["x_train"], data["y_train"]
-    rng = np.random.default_rng(seed)
-    noise = rng.normal(0, 0.05, size=x_train.shape) * np.std(x_train, axis=0)
-    x_aug = project_features(
-        x_train + noise, x_train, feature_names=data["feature_names"], config=config, constrained=True
-    )
-    return np.vstack([x_train, x_aug]), np.concatenate([y_train, y_train])
-
-
 def run_defenses(data, clean_models, config, sample, args) -> pd.DataFrame:
     x, y = data["x_test"][sample], data["y_test"][sample]
-    x_aug, y_aug = adversarial_augment(data, config, args.seed)
-    log("training adversarially augmented bundle for C2/C5")
+    x_aug, y_aug = noise_augment(
+        data["x_train"], data["y_train"], seed=args.seed,
+        feature_names=data["feature_names"], config=config,
+    )
+    log("training noise-augmented bundle for C2/C5")
     adv_models = train_bundle(data, args.seed, args.calibration, x_aug, y_aug)
     rows = []
     for defense_id in ["C0", "C1", "C2", "C3", "C4", "C5"]:

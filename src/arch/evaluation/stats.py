@@ -17,6 +17,17 @@ def wilson_interval(successes: int, n: int, alpha: float = 0.05) -> tuple[float,
     return (float((centre - half) / denom), float((centre + half) / denom))
 
 
+def newcombe_difference(k1: int, n1: int, k2: int, n2: int) -> tuple[float, float, float]:
+    """Difference p1 - p2 with Newcombe's hybrid score 95% interval (method 10)."""
+    p1, p2 = k1 / n1, k2 / n2
+    l1, u1 = wilson_interval(k1, n1)
+    l2, u2 = wilson_interval(k2, n2)
+    diff = p1 - p2
+    lower = diff - np.sqrt((p1 - l1) ** 2 + (u2 - p2) ** 2)
+    upper = diff + np.sqrt((u1 - p1) ** 2 + (p2 - l2) ** 2)
+    return float(diff), float(lower), float(upper)
+
+
 def mcnemar_exact(b: int, c: int) -> dict:
     """
     Exact McNemar on discordant pairs.

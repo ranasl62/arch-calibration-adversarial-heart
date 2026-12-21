@@ -101,5 +101,35 @@ def fit_ensemble(fitted: list[FittedModel]) -> FittedModel:
     )
 
 
+def train_bundle(
+    data: dict,
+    seed: int = 42,
+    calibration: str = "isotonic",
+    x_train: np.ndarray | None = None,
+    y_train: np.ndarray | None = None,
+) -> list[FittedModel]:
+    """Fit the three calibrated members on the training fold and append their ensemble."""
+    x_train = data["x_train"] if x_train is None else x_train
+    y_train = data["y_train"] if y_train is None else y_train
+    fitted = [
+        fit_calibrated(name, est, x_train, y_train, data["x_calib"], data["y_calib"], method=calibration)
+        for name, est in build_estimators(seed=seed).items()
+    ]
+    fitted.append(fit_ensemble(fitted))
+    return fitted
+
+
+def uncalibrated(model: FittedModel) -> FittedModel:
+    """Base (pre-calibration) score of a calibrated model or of the ensemble's members."""
+    est = model.estimator
+    members = est.members if isinstance(est, AvgProbaEnsemble) else [est]
+    bases = [m.calibrated_classifiers_[0].estimator for m in members]
+    return FittedModel(
+        name=f"{model.name}_uncalibrated",
+        estimator=AvgProbaEnsemble(bases),
+        calibration=None,
+    )
+
+
 def predict_proba_positive(model: FittedModel, x: np.ndarray) -> np.ndarray:
     return model.estimator.predict_proba(x)[:, 1]

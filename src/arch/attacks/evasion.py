@@ -168,18 +168,34 @@ def batched_hill_climb_attack(
     threshold: float = 0.5,
     feature_names: list[str],
     config: ConstraintConfig | None = None,
+    budget: float | None = None,
+    norm_scale: np.ndarray | None = None,
+    margin: float = 0.0,
+    score_model: FittedModel | None = None,
 ) -> tuple[np.ndarray, dict]:
     """
     Row-batched form of ``constrained_random_search_attack`` for large test sets.
 
     Same search per row (projected start, Gaussian trials scaled by feature SD, greedy
-    acceptance of non-decreasing attacker score, early stop on flip, best projected
+    acceptance of non-decreasing attacker score, early stop on success, best projected
     candidate returned) with a configurable decision threshold. Only the random stream
     differs, because trials are drawn for all live rows at once.
+
+    Optional extensions:
+    - ``budget``: standardized L2 radius; trials are shrunk onto the ball and rejected if
+      projection pushes them outside it. ``norm_scale`` gives the per-feature scale
+      (defaults to the SD of ``x``).
+    - ``margin``: success requires crossing the threshold by at least this amount, i.e. an
+      attacker that knows a symmetric abstention band of that half-width.
+    - ``score_model``: model whose probabilities drive acceptance (e.g. an uncalibrated
+      base score); success is always judged on ``model``.
     """
     rng = np.random.default_rng(seed)
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=int)
+    if norm_scale is None:
+        norm_scale = np.maximum(np.std(x, axis=0), 1e-3)
+    guide = score_model or model
 
     def proj(cand: np.ndarray, ref: np.ndarray) -> np.ndarray:
         return project_features(
@@ -188,6 +204,19 @@ def batched_hill_climb_attack(
 
     def score(prob: np.ndarray, labels: np.ndarray) -> np.ndarray:
         return np.where(labels == 1, 1.0 - prob, prob)
+
+    def succeeded(prob: np.ndarray, labels: np.ndarray) -> np.ndarray:
+        return np.where(labels == 1, prob < threshold - margin, prob >= threshold + margin)
+
+    def std_norm(delta: np.ndarray) -> np.ndarray:
+        return np.linalg.norm(delta / norm_scale, axis=1)
+
+    def shrink(trial: np.ndarray, ref: np.ndarray) -> np.ndarray:
+        if budget is None:
+            return trial
+        dist = std_norm(trial - ref)
+        factor = np.where(dist > budget, budget / np.maximum(dist, 1e-12), 1.0)
+        return ref + (trial - ref) * factor[:, None]
 
     clean_pred = (predict_proba_positive(model, x) >= threshold).astype(int)
     eligible = clean_pred == y
@@ -208,11 +237,10 @@ def batched_hill_climb_attack(
                 mutable[feature_names.index(name)] = False
 
     start = proj(ref, ref)
-    start_prob = predict_proba_positive(model, start)
-    start_score = score(start_prob, lab)
+    start_score = score(predict_proba_positive(guide, start), lab)
     best = start.copy()
     best_score = start_score.copy()
-    flipped = (start_prob >= threshold).astype(int) != lab
+    flipped = succeeded(predict_proba_positive(model, start), lab)
 
     for _ in range(n_restarts):
         live = np.flatnonzero(~flipped)
@@ -224,10 +252,16 @@ def batched_hill_climb_attack(
             if live.size == 0:
                 break
             noise = rng.normal(0.0, 1.0, size=cand.shape) * scales * mutable
-            trial = proj(cand + noise, ref[live])
+            trial = proj(shrink(cand + noise, ref[live]), ref[live])
             trial_prob = predict_proba_positive(model, trial)
-            trial_score = score(trial_prob, lab[live])
+            trial_score = (
+                score(trial_prob, lab[live])
+                if score_model is None
+                else score(predict_proba_positive(score_model, trial), lab[live])
+            )
             accept = trial_score + 1e-12 >= cand_score
+            if budget is not None:
+                accept &= std_norm(trial - ref[live]) <= budget * (1 + 1e-9)
             cand[accept] = trial[accept]
             cand_score[accept] = trial_score[accept]
 
@@ -238,7 +272,7 @@ def batched_hill_climb_attack(
                 (trial_score > best_score[live] + 1e-12)
                 | ((np.abs(trial_score - best_score[live]) <= 1e-12) & closer)
             )
-            flip = accept & ((trial_prob >= threshold).astype(int) != lab[live])
+            flip = accept & succeeded(trial_prob, lab[live])
             update = better | flip
             best[live[update]] = trial[update]
             best_score[live[update]] = trial_score[update]

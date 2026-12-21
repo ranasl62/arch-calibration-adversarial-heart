@@ -20,6 +20,24 @@ class DefenseDecision:
     drift_flag: bool
 
 
+def noise_augment(
+    x_train: np.ndarray,
+    y_train: np.ndarray,
+    *,
+    seed: int,
+    feature_names: list[str],
+    config: ConstraintConfig | None,
+    scale: float = 0.05,
+) -> tuple[np.ndarray, np.ndarray]:
+    """C2 training set: the training fold plus one projected Gaussian-noise copy."""
+    rng = np.random.default_rng(seed)
+    noise = rng.normal(0, scale, size=x_train.shape) * np.std(x_train, axis=0)
+    x_aug = project_features(
+        x_train + noise, x_train, feature_names=feature_names, config=config, constrained=True
+    )
+    return np.vstack([x_train, x_aug]), np.concatenate([y_train, y_train])
+
+
 def is_plausible(
     x: np.ndarray,
     x_ref: np.ndarray,
