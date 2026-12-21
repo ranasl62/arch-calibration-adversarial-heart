@@ -7,6 +7,7 @@ Analyses (per cohort unless noted):
   drift       KS drift-flag rate on batches with a varying share of attacked records
   basescore   attack guided by the uncalibrated base score, success on calibrated output
   coordinate  greedy feasible coordinate search (stronger query attack), incl. C4 adaptive
+  attackseeds hill-climb ASR across ten attack seeds (Cleveland)
   poisonseeds repeated poisoning draws (Cleveland)
   frozen      constrained evasion with ca/thal immutable (Cleveland)
   trigger     share of triggered records rejected by the plausibility check (C1)
@@ -254,6 +255,24 @@ def run_basescore(cohort: Cohort, models: list[FittedModel], seed: int) -> None:
     write(pd.DataFrame(rows), cohort.name, "base_score_attack")
 
 
+def run_attack_seeds(cohort: Cohort, models: list[FittedModel], n_seeds: int = 10) -> None:
+    rows = []
+    for m in models:
+        t = cohort.threshold(m)
+        for constrained in (True, False):
+            for seed in range(n_seeds):
+                _, info = attack(cohort, m, t, constrained=constrained, seed=seed)
+                rows.append({"model": m.name, "constrained": constrained, "attack_seed": seed, **asr_row(info)})
+        log(f"attack seeds {m.name} done")
+    raw = pd.DataFrame(rows)
+    write(raw, cohort.name, "attack_seeds_raw")
+    summary = raw.groupby(["model", "constrained"]).agg(
+        n_seeds=("attack_seed", "nunique"), asr_mean=("asr", "mean"),
+        asr_min=("asr", "min"), asr_max=("asr", "max"), n_eligible=("n_eligible", "first"),
+    ).reset_index()
+    write(summary, cohort.name, "attack_seeds")
+
+
 def run_coordinate(cohort: Cohort, models: list[FittedModel]) -> None:
     x_train = cohort.data["x_train"]
     bounds = (x_train.min(axis=0), x_train.max(axis=0))
@@ -262,8 +281,11 @@ def run_coordinate(cohort: Cohort, models: list[FittedModel]) -> None:
         cohort.config,
         immutable=list(dict.fromkeys(cohort.config.immutable + list(cohort.config.categorical_codebooks))),
     )
-    feasible_sets = (("declared", True, cohort.config), ("numeric_only", True, numeric_only),
-                     ("none", False, cohort.config))
+    feasible_sets = [("declared", True, cohort.config)]
+    if cohort.name == "cleveland":
+        imaging = replace(cohort.config, immutable=list(cohort.config.immutable) + ["ca", "thal"])
+        feasible_sets.append(("imaging_frozen", True, imaging))
+    feasible_sets += [("numeric_only", True, numeric_only), ("none", False, cohort.config)]
 
     def run(m: FittedModel, t: float, constrained: bool, config=cohort.config, margin: float = 0.0):
         return coordinate_search_attack(
@@ -472,7 +494,7 @@ def main() -> int:
     cleveland = cohort.name == "cleveland"
     available = ["budget", "adaptive", "drift", "basescore", "coordinate", "trigger"]
     if cleveland:
-        available += ["poisonseeds", "frozen", "ecebins", "stdl2", "integrity"]
+        available += ["poisonseeds", "frozen", "ecebins", "stdl2", "integrity", "attackseeds"]
     todo = args.only or available
     unknown = set(todo) - set(available)
     if unknown:
@@ -495,6 +517,8 @@ def main() -> int:
         run_basescore(cohort, clean, args.seed)
     if "coordinate" in todo:
         run_coordinate(cohort, clean)
+    if "attackseeds" in todo:
+        run_attack_seeds(cohort, clean)
     if "trigger" in todo:
         run_trigger_plausibility(cohort, clean)
     if "poisonseeds" in todo:

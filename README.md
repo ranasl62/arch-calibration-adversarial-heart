@@ -33,9 +33,12 @@ Research and education software only. It is **not** a clinical product and must 
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-pip install -e ".[dev]"
+pip install -r requirements-lock.txt
+pip install -e ".[dev]" --no-deps
 PYTHONPATH=src python -m pytest -q
 ```
+
+`requirements-lock.txt` pins the exact environment (Python 3.12) used for the published tables. Isotonic and tree models can change with library versions, so other versions may give slightly different counts.
 
 ## Data
 
