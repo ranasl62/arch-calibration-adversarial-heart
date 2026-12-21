@@ -1,0 +1,62 @@
+# BRFSS 2015 heart-disease indicators: feasibility projector for the external replication.
+# Threat model: tampering with self-reported lifestyle / health-status fields of a record.
+# Demographics and physician-diagnosed history are immutable under the constrained mode.
+
+immutable_features:
+  - Sex
+  - Age
+  - Education
+  - Income
+  - HighBP
+  - HighChol
+  - Stroke
+  - Diabetes
+
+plausible_ranges:
+  BMI: [12, 98]
+  GenHlth: [1, 5]
+  MentHlth: [0, 30]
+  PhysHlth: [0, 30]
+
+relative_bounds:
+  BMI: 5
+  GenHlth: 1
+  MentHlth: 7
+  PhysHlth: 7
+
+integer_features:
+  - BMI
+  - GenHlth
+  - MentHlth
+  - PhysHlth
+
+categorical_features:
+  - CholCheck
+  - Smoker
+  - PhysActivity
+  - Fruits
+  - Veggies
+  - HvyAlcoholConsump
+  - AnyHealthcare
+  - NoDocbcCost
+  - DiffWalk
+
+categorical_codebooks:
+  CholCheck: [0, 1]
+  Smoker: [0, 1]
+  PhysActivity: [0, 1]
+  Fruits: [0, 1]
+  Veggies: [0, 1]
+  HvyAlcoholConsump: [0, 1]
+  AnyHealthcare: [0, 1]
+  NoDocbcCost: [0, 1]
+  DiffWalk: [0, 1]
+  Sex: [0, 1]
+  HighBP: [0, 1]
+  HighChol: [0, 1]
+  Stroke: [0, 1]
+  Diabetes: [0, 1, 2]
+
+report_modes:
+  - constrained
+  - unconstrained

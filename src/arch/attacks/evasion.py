@@ -1,0 +1,255 @@
+"""Clinically constrained / unconstrained evasion for research evaluation only."""
+
+from __future__ import annotations
+
+import numpy as np
+
+from arch.constraints.projector import ConstraintConfig, project_features
+from arch.data.uci import FEATURE_NAMES
+from arch.models.baselines import FittedModel, predict_proba_positive
+
+
+def _predict_label(model: FittedModel, x: np.ndarray) -> np.ndarray:
+    return (predict_proba_positive(model, x) >= 0.5).astype(int)
+
+
+def _attacker_score(prob: float, y: int) -> float:
+    """Higher is better for the attacker (push probability toward the wrong class)."""
+    return (1.0 - prob) if int(y) == 1 else float(prob)
+
+
+def constrained_random_search_attack(
+    model: FittedModel,
+    x: np.ndarray,
+    y: np.ndarray,
+    *,
+    constrained: bool = True,
+    n_restarts: int = 20,
+    n_steps: int = 40,
+    step_scale: float = 0.15,
+    seed: int = 42,
+    feature_names: list[str] | None = None,
+    config: ConstraintConfig | None = None,
+) -> tuple[np.ndarray, dict]:
+    """
+    Black-box multi-restart hill-climb that tries to flip the predicted class.
+
+    Each Gaussian trial is accepted only when the attacker score does not decrease.
+    Under constrained mode every candidate (including the restart seed) is projected,
+    and the returned row is always that best projected candidate—not only on flips.
+    """
+    feature_names = feature_names or FEATURE_NAMES
+    rng = np.random.default_rng(seed)
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=int)
+    x_adv = x.copy()
+    clean_pred = _predict_label(model, x)
+    success = np.zeros(len(x), dtype=bool)
+    rewritten = np.zeros(len(x), dtype=bool)
+
+    scales = np.maximum(np.std(x, axis=0), 1e-3)
+
+    mutable = np.ones(x.shape[1], dtype=bool)
+    if constrained and config is not None:
+        for name in config.immutable:
+            if name in feature_names:
+                mutable[feature_names.index(name)] = False
+    elif constrained:
+        for name in ("age", "sex"):
+            if name in feature_names:
+                mutable[feature_names.index(name)] = False
+
+    for i in range(len(x)):
+        if clean_pred[i] != y[i]:
+            continue  # only attack correctly classified
+
+        start = project_features(
+            x[i],
+            x[i],
+            feature_names=feature_names,
+            config=config,
+            constrained=constrained,
+        )
+        best = start.copy()
+        best_prob = float(predict_proba_positive(model, best.reshape(1, -1))[0])
+        best_score = _attacker_score(best_prob, y[i])
+        flipped = int(_predict_label(model, best.reshape(1, -1))[0]) != y[i]
+
+        for _ in range(n_restarts):
+            if flipped:
+                break
+            cand = start.copy()
+            cand_prob = float(predict_proba_positive(model, cand.reshape(1, -1))[0])
+            cand_score = _attacker_score(cand_prob, y[i])
+            for _step in range(n_steps):
+                noise = rng.normal(0.0, 1.0, size=x.shape[1]) * scales * step_scale
+                noise = noise * mutable
+                trial = project_features(
+                    cand + noise,
+                    x[i],
+                    feature_names=feature_names,
+                    config=config,
+                    constrained=constrained,
+                )
+                trial_prob = float(predict_proba_positive(model, trial.reshape(1, -1))[0])
+                trial_score = _attacker_score(trial_prob, y[i])
+                # Greedy hill-climb: keep the trial only if the attacker score improves.
+                if trial_score + 1e-12 < cand_score:
+                    continue
+                cand = trial
+                cand_score = trial_score
+                cand_prob = trial_prob
+                if trial_score > best_score + 1e-12 or (
+                    abs(trial_score - best_score) <= 1e-12
+                    and np.linalg.norm(trial - x[i]) < np.linalg.norm(best - x[i])
+                ):
+                    best = trial
+                    best_score = trial_score
+                if int(_predict_label(model, trial.reshape(1, -1))[0]) != y[i]:
+                    best = trial
+                    best_score = trial_score
+                    flipped = True
+                    break
+
+        x_adv[i] = best
+        success[i] = flipped
+        rewritten[i] = True
+
+    # Constrained matrices are fully projected, including rows the search skipped.
+    if constrained:
+        x_adv = project_features(
+            x_adv,
+            x,
+            feature_names=feature_names,
+            config=config,
+            constrained=True,
+        )
+
+    return x_adv, _attack_summary(x, x_adv, clean_pred == y, success, rewritten, constrained)
+
+
+def _attack_summary(
+    x: np.ndarray,
+    x_adv: np.ndarray,
+    eligible_mask: np.ndarray,
+    success: np.ndarray,
+    rewritten: np.ndarray,
+    constrained: bool,
+) -> dict:
+    eligible = int(eligible_mask.sum())
+    asr = float(success.sum() / eligible) if eligible else 0.0
+    l2_all = float(np.mean(np.linalg.norm(x_adv - x, axis=1)))
+    if success.any():
+        l2_flips = float(np.mean(np.linalg.norm(x_adv[success] - x[success], axis=1)))
+    else:
+        l2_flips = 0.0
+    return {
+        "asr": asr,
+        "n_eligible": eligible,
+        "n_success": int(success.sum()),
+        "mean_l2": l2_all,
+        "mean_l2_flips": l2_flips,
+        "n_rewritten": int(rewritten.sum()),
+        "success_mask": success,
+        "constrained": constrained,
+    }
+
+
+def batched_hill_climb_attack(
+    model: FittedModel,
+    x: np.ndarray,
+    y: np.ndarray,
+    *,
+    constrained: bool = True,
+    n_restarts: int = 20,
+    n_steps: int = 40,
+    step_scale: float = 0.15,
+    seed: int = 42,
+    threshold: float = 0.5,
+    feature_names: list[str],
+    config: ConstraintConfig | None = None,
+) -> tuple[np.ndarray, dict]:
+    """
+    Row-batched form of ``constrained_random_search_attack`` for large test sets.
+
+    Same search per row (projected start, Gaussian trials scaled by feature SD, greedy
+    acceptance of non-decreasing attacker score, early stop on flip, best projected
+    candidate returned) with a configurable decision threshold. Only the random stream
+    differs, because trials are drawn for all live rows at once.
+    """
+    rng = np.random.default_rng(seed)
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=int)
+
+    def proj(cand: np.ndarray, ref: np.ndarray) -> np.ndarray:
+        return project_features(
+            cand, ref, feature_names=feature_names, config=config, constrained=constrained
+        )
+
+    def score(prob: np.ndarray, labels: np.ndarray) -> np.ndarray:
+        return np.where(labels == 1, 1.0 - prob, prob)
+
+    clean_pred = (predict_proba_positive(model, x) >= threshold).astype(int)
+    eligible = clean_pred == y
+    idx = np.flatnonzero(eligible)
+    x_adv = x.copy()
+    success = np.zeros(len(x), dtype=bool)
+    rewritten = eligible.copy()
+    if idx.size == 0:
+        return x_adv, _attack_summary(x, x_adv, eligible, success, rewritten, constrained)
+
+    ref = x[idx]
+    lab = y[idx]
+    scales = np.maximum(np.std(x, axis=0), 1e-3) * step_scale
+    mutable = np.ones(x.shape[1], dtype=bool)
+    if constrained and config is not None:
+        for name in config.immutable:
+            if name in feature_names:
+                mutable[feature_names.index(name)] = False
+
+    start = proj(ref, ref)
+    start_prob = predict_proba_positive(model, start)
+    start_score = score(start_prob, lab)
+    best = start.copy()
+    best_score = start_score.copy()
+    flipped = (start_prob >= threshold).astype(int) != lab
+
+    for _ in range(n_restarts):
+        live = np.flatnonzero(~flipped)
+        if live.size == 0:
+            break
+        cand = start[live].copy()
+        cand_score = start_score[live].copy()
+        for _step in range(n_steps):
+            if live.size == 0:
+                break
+            noise = rng.normal(0.0, 1.0, size=cand.shape) * scales * mutable
+            trial = proj(cand + noise, ref[live])
+            trial_prob = predict_proba_positive(model, trial)
+            trial_score = score(trial_prob, lab[live])
+            accept = trial_score + 1e-12 >= cand_score
+            cand[accept] = trial[accept]
+            cand_score[accept] = trial_score[accept]
+
+            closer = np.linalg.norm(trial - ref[live], axis=1) < np.linalg.norm(
+                best[live] - ref[live], axis=1
+            )
+            better = accept & (
+                (trial_score > best_score[live] + 1e-12)
+                | ((np.abs(trial_score - best_score[live]) <= 1e-12) & closer)
+            )
+            flip = accept & ((trial_prob >= threshold).astype(int) != lab[live])
+            update = better | flip
+            best[live[update]] = trial[update]
+            best_score[live[update]] = trial_score[update]
+            flipped[live[flip]] = True
+
+            keep = ~flip
+            live, cand, cand_score = live[keep], cand[keep], cand_score[keep]
+
+    x_adv[idx] = best
+    success[idx] = flipped
+    if constrained:
+        x_adv = proj(x_adv, x)
+    return x_adv, _attack_summary(x, x_adv, eligible, success, rewritten, constrained)
+
