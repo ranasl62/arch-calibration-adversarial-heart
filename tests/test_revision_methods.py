@@ -90,3 +90,32 @@ def test_margin_successes_clear_the_band(toy_model):
     success = info["success_mask"]
     assert success.any()
     assert np.all(np.where(y[success] == 1, prob[success] < 0.35, prob[success] >= 0.65))
+
+
+def test_coordinate_budget_keeps_rows_inside_ball(cleveland_like):
+    model, x, y, bounds = cleveland_like
+    scale = np.std(x, axis=0)
+    x_adv, info = coordinate_search_attack(
+        model, x, y, constrained=False, feature_names=FEATURE_NAMES, bounds=bounds,
+        max_rounds=6, budget=1.0, norm_scale=scale,
+    )
+    assert np.all(np.linalg.norm((x_adv - x) / scale, axis=1) <= 1.0 + 1e-9)
+    _, free = coordinate_search_attack(
+        model, x, y, constrained=False, feature_names=FEATURE_NAMES, bounds=bounds, max_rounds=6,
+    )
+    assert info["n_success"] <= free["n_success"]
+    assert 0 <= info["n_round_limit"] <= info["n_eligible"]
+    with pytest.raises(ValueError):
+        coordinate_search_attack(model, x, y, feature_names=FEATURE_NAMES, bounds=bounds, budget=1.0)
+
+
+def test_recalibrated_ensemble_is_monotone_in_mean_score(cleveland_like):
+    from arch.models.baselines import RecalibratedEnsemble
+
+    model, x, y, _ = cleveland_like
+    ens = RecalibratedEnsemble([model.estimator], x, y)
+    raw = model.estimator.predict_proba(x)[:, 1]
+    rec = ens.predict_proba(x)
+    assert np.allclose(rec.sum(axis=1), 1.0) and np.all((rec >= 0) & (rec <= 1))
+    order = np.argsort(raw)
+    assert np.all(np.diff(rec[order, 1]) >= -1e-12)

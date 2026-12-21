@@ -10,6 +10,10 @@ Analyses (per cohort unless noted):
   attackseeds hill-climb ASR across ten attack seeds (Cleveland)
   gradient    white-box PGD on differentiable base scores (transfer for trees)
   advtrain    adversarial training on coordinate-search examples, then adaptive re-attack
+  coordbudget coordinate search under matched standardized-L2 budgets, incl. round-limit counts
+  boxes       coordinate search and hill-climb with numeric relative boxes scaled 0.5x / 1x / 2x
+  recalens    ensemble recalibrated after averaging: clean metrics and C4 under attack
+  thresholds  decision thresholds and abstention half-widths per model
   poisonseeds repeated poisoning draws (Cleveland)
   frozen      constrained evasion with ca/thal immutable (Cleveland)
   trigger     share of triggered records rejected by the plausibility check (C1)
@@ -59,6 +63,7 @@ from arch.models.baselines import (  # noqa: E402
     fit_calibrated,
     fit_ensemble,
     predict_proba_positive,
+    recalibrated_ensemble,
     train_bundle,
     uncalibrated,
 )
@@ -289,11 +294,12 @@ def fields_changed(cohort: Cohort, x_adv: np.ndarray, mask: np.ndarray) -> float
 
 
 def coordinate(cohort: Cohort, model: FittedModel, x: np.ndarray, y: np.ndarray, threshold: float, *,
-               constrained: bool = True, config: ConstraintConfig | None = None, margin: float = 0.0):
+               constrained: bool = True, config: ConstraintConfig | None = None, margin: float = 0.0,
+               budget: float | None = None):
     return coordinate_search_attack(
         model, x, y, constrained=constrained, threshold=threshold,
         feature_names=cohort.feature_names, bounds=train_bounds(cohort), config=config or cohort.config,
-        margin=margin, tie_model=uncalibrated(model),
+        margin=margin, tie_model=uncalibrated(model), budget=budget, norm_scale=cohort.norm_scale,
     )
 
 
@@ -421,6 +427,71 @@ def run_advtrain(cohort: Cohort, clean: list[FittedModel], seed: int, max_rows: 
             })
             log(f"advtrain {training} {m.name} coord={coord['asr']:.3f} hill={hill['asr']:.3f}")
     write(pd.DataFrame(rows), cohort.name, "adversarial_training")
+
+
+def run_coord_budget(cohort: Cohort, models: list[FittedModel]) -> None:
+    rows = []
+    for m in models:
+        t = cohort.threshold(m)
+        for budget in BUDGETS:
+            for constrained in (True, False):
+                x_adv, info = coordinate(cohort, m, cohort.x, cohort.y, t, constrained=constrained, budget=budget)
+                rows.append({
+                    "model": m.name, "budget": "inf" if budget is None else budget, "constrained": constrained,
+                    **asr_row(info), "std_l2_flips": std_l2(cohort, x_adv, info["success_mask"]),
+                    "mean_queries": info["mean_queries"], "n_round_limit": info["n_round_limit"],
+                })
+                log(f"coordbudget {m.name} eps={budget} con={constrained} asr={info['asr']:.3f}")
+    write(pd.DataFrame(rows), cohort.name, "coordinate_budget")
+
+
+def run_boxes(cohort: Cohort, models: list[FittedModel], seed: int) -> None:
+    rows = []
+    for scale in (0.5, 1.0, 2.0):
+        config = replace(cohort.config, relative_bounds={k: v * scale for k, v in cohort.config.relative_bounds.items()})
+        scaled = replace(cohort, config=config)
+        for m in models:
+            t = cohort.threshold(m)
+            _, coord = coordinate(cohort, m, cohort.x, cohort.y, t, config=config)
+            _, hill = attack(scaled, m, t, constrained=True, seed=seed)
+            rows.append({
+                "box_scale": scale, "model": m.name,
+                "coord_n_success": coord["n_success"], "coord_n_eligible": coord["n_eligible"], "coord_asr": coord["asr"],
+                "hill_n_success": hill["n_success"], "hill_n_eligible": hill["n_eligible"], "hill_asr": hill["asr"],
+            })
+            log(f"boxes x{scale} {m.name} coord={coord['asr']:.3f} hill={hill['asr']:.3f}")
+    write(pd.DataFrame(rows), cohort.name, "box_sensitivity")
+
+
+def run_recalibrated_ensemble(cohort: Cohort, clean: list[FittedModel], seed: int) -> None:
+    data = cohort.data
+    rows = []
+    for m in (clean[-1], recalibrated_ensemble(clean[:3], data["x_calib"], data["y_calib"])):
+        t = cohort.threshold(m)
+        margins = cohort.margins(m, t)
+        metrics = summarize_predictions(data["y_test"], predict_proba_positive(m, data["x_test"]), n_bootstrap=0)
+        base = {"model": m.name, "threshold": t, "c4_half_width": margins[0],
+                **{k: metrics[k]["estimate"] for k in ("auroc", "brier", "ece")}}
+        for attacker, margin in (("non_adaptive", 0.0), ("adaptive", margins[0])):
+            x_adv, info = attack(cohort, m, t, constrained=True, seed=seed, margin=margin)
+            rows.append({**base, "attack": "hill_climb", "attacker": attacker, "raw_attack_asr": info["asr"],
+                         **defense_outcome(cohort, m, x_adv, t, "C4", margins)})
+        x_adv, info = coordinate(cohort, m, cohort.x, cohort.y, t)
+        rows.append({**base, "attack": "coordinate", "attacker": "non_adaptive", "raw_attack_asr": info["asr"],
+                     **defense_outcome(cohort, m, x_adv, t, "C4", margins)})
+        log(f"recalens {m.name} ece={base['ece']:.3f} done")
+    write(pd.DataFrame(rows), cohort.name, "recalibrated_ensemble")
+
+
+def run_thresholds(cohort: Cohort, clean: list[FittedModel], augmented: list[FittedModel]) -> None:
+    rows = []
+    for bundle, label in ((clean, "standard"), (augmented, "noise_augmented")):
+        for m in bundle:
+            t = cohort.threshold(m)
+            c4, drift = cohort.margins(m, t)
+            rows.append({"training": label, "model": m.name, "threshold": t,
+                         "c4_half_width": c4, "drift_half_width": drift})
+    write(pd.DataFrame(rows), cohort.name, "thresholds")
 
 
 def hide_rate(model: FittedModel, x: np.ndarray, x_trig: np.ndarray, y: np.ndarray, t: float) -> float:
@@ -594,7 +665,8 @@ def main() -> int:
 
     cohort = load_cohort(args.cohort)
     cleveland = cohort.name == "cleveland"
-    available = ["budget", "adaptive", "drift", "basescore", "coordinate", "gradient", "advtrain", "trigger"]
+    available = ["budget", "adaptive", "drift", "basescore", "coordinate", "gradient", "advtrain", "trigger",
+                 "coordbudget", "boxes", "recalens", "thresholds"]
     if cleveland:
         available += ["poisonseeds", "frozen", "ecebins", "stdl2", "integrity", "attackseeds"]
     todo = args.only or available
@@ -606,13 +678,17 @@ def main() -> int:
     clean = train_bundle(cohort.data, seed=args.seed)
     if "budget" in todo:
         run_budget(cohort, clean, args.seed)
-    if "adaptive" in todo:
+    if {"adaptive", "thresholds"} & set(todo):
         log("training noise-augmented bundle")
         x_aug, y_aug = noise_augment(
             cohort.data["x_train"], cohort.data["y_train"], seed=args.seed,
             feature_names=cohort.feature_names, config=cohort.config,
         )
-        run_adaptive(cohort, clean, train_bundle(cohort.data, args.seed, x_train=x_aug, y_train=y_aug), args.seed)
+        augmented = train_bundle(cohort.data, args.seed, x_train=x_aug, y_train=y_aug)
+        if "adaptive" in todo:
+            run_adaptive(cohort, clean, augmented, args.seed)
+        if "thresholds" in todo:
+            run_thresholds(cohort, clean, augmented)
     if "drift" in todo:
         run_drift(cohort, clean, args.seed, args.drift_batches, [60] if cleveland else [200, 2000])
     if "basescore" in todo:
@@ -623,6 +699,12 @@ def main() -> int:
         run_gradient(cohort, clean)
     if "advtrain" in todo:
         run_advtrain(cohort, clean, args.seed, args.advtrain_rows, args.advtrain_rounds)
+    if "coordbudget" in todo:
+        run_coord_budget(cohort, clean)
+    if "boxes" in todo:
+        run_boxes(cohort, clean, args.seed)
+    if "recalens" in todo:
+        run_recalibrated_ensemble(cohort, clean, args.seed)
     if "attackseeds" in todo:
         run_attack_seeds(cohort, clean)
     if "trigger" in todo:

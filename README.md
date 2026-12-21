@@ -65,7 +65,7 @@ PYTHONPATH=src python experiments/run_revision.py --cohort cleveland
 PYTHONPATH=src python experiments/run_revision.py --cohort brfss
 ```
 
-`run_revision.py` adds robustness checks: matched perturbation budgets, an abstention-aware attacker, mixed-batch drift, base-score guidance, a greedy feasible coordinate search (stronger query attack), white-box projected gradient descent on differentiable base scores (transfer for trees), adversarial training on coordinate-search examples, repeated poisoning draws, frozen `ca`/`thal`, trigger plausibility, ECE bin sensitivity and constraint-integrity tables. Use `--only` to run a subset.
+`run_revision.py` adds robustness checks: matched perturbation budgets, an abstention-aware attacker, mixed-batch drift, base-score guidance, a greedy feasible coordinate search (stronger query attack), white-box projected gradient descent on differentiable base scores (transfer for trees), adversarial training on coordinate-search examples, coordinate search under matched budgets, projector box sensitivity, a recalibrated ensemble, BRFSS thresholds and band widths, repeated poisoning draws, frozen `ca`/`thal`, trigger plausibility, ECE bin sensitivity and constraint-integrity tables. Use `--only` to run a subset.
 
 `scripts/run_full_pipeline.py` runs the Cleveland sequence end to end. Outputs are written to `results/tables/` and `results/raw/`.
 

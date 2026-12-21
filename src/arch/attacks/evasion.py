@@ -199,6 +199,8 @@ def coordinate_search_attack(
     max_rounds: int = 12,
     margin: float = 0.0,
     tie_model: FittedModel | None = None,
+    budget: float | None = None,
+    norm_scale: np.ndarray | None = None,
 ) -> tuple[np.ndarray, dict]:
     """
     Greedy feasible coordinate search: a deterministic query-based attack.
@@ -208,10 +210,14 @@ def coordinate_search_attack(
     numeric fields), projects each candidate, and keeps the edit that most increases the
     attacker score. ``tie_model`` (e.g. the uncalibrated base model) breaks ties on flat
     regions of an isotonic output; success is always judged on ``model``. The search stops
-    on success, when no edit improves the score, or after ``max_rounds`` rounds.
+    on success, when no edit improves the score, or after ``max_rounds`` rounds. With ``budget``,
+    projected candidates farther than ``budget`` from the clean record in L2 over ``norm_scale``
+    units are discarded. ``n_round_limit`` counts records still improving when the rounds ran out.
     """
     if grid_size < 2 or max_rounds < 1:
         raise ValueError("grid_size must be >= 2 and max_rounds >= 1")
+    if budget is not None and (budget <= 0 or norm_scale is None):
+        raise ValueError("budget must be > 0 and requires norm_scale")
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=int)
     if x.shape[0] != y.shape[0] or x.shape[1] != len(feature_names):
@@ -261,6 +267,9 @@ def coordinate_search_attack(
             scores, probs = objective(flat, np.tile(lab[live], len(cands)))
             scores = scores.reshape(len(cands), live.size)
             probs = probs.reshape(len(cands), live.size)
+            if budget is not None:
+                dist = np.linalg.norm((flat - np.tile(ref[live], (len(cands), 1))) / norm_scale, axis=1)
+                scores = np.where(dist.reshape(len(cands), live.size) <= budget + 1e-9, scores, -np.inf)
             queries[idx[live]] += len(cands)
 
             best = np.argmax(scores, axis=0)
@@ -281,6 +290,7 @@ def coordinate_search_attack(
         x_adv = proj(x_adv, x)
     summary = _attack_summary(x, x_adv, eligible, success, eligible.copy(), constrained)
     summary["mean_queries"] = float(queries[idx].mean()) if idx.size else 0.0
+    summary["n_round_limit"] = int((~done).sum()) if idx.size else 0
     return x_adv, summary
 
 

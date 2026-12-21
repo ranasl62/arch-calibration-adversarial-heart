@@ -9,6 +9,7 @@ import numpy as np
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.ensemble import GradientBoostingClassifier
 from sklearn.frozen import FrozenEstimator
+from sklearn.isotonic import IsotonicRegression
 from sklearn.linear_model import LogisticRegression
 from sklearn.neural_network import MLPClassifier
 from sklearn.pipeline import Pipeline
@@ -91,6 +92,27 @@ class AvgProbaEnsemble:
 
     def predict(self, x):
         return (self.predict_proba(x)[:, 1] >= 0.5).astype(int)
+
+
+class RecalibratedEnsemble(AvgProbaEnsemble):
+    """Mean of calibrated members followed by a second isotonic map fitted on the averaged score."""
+
+    def __init__(self, members: list[Any], x_calib: np.ndarray, y_calib: np.ndarray):
+        super().__init__(members)
+        self.iso = IsotonicRegression(out_of_bounds="clip", y_min=0.0, y_max=1.0)
+        self.iso.fit(super().predict_proba(x_calib)[:, 1], y_calib)
+
+    def predict_proba(self, x):
+        p = self.iso.predict(super().predict_proba(x)[:, 1])
+        return np.column_stack([1.0 - p, p])
+
+
+def recalibrated_ensemble(fitted: list[FittedModel], x_calib: np.ndarray, y_calib: np.ndarray) -> FittedModel:
+    return FittedModel(
+        name="recalibrated_ensemble",
+        estimator=RecalibratedEnsemble([m.estimator for m in fitted], x_calib, y_calib),
+        calibration="isotonic_on_mean",
+    )
 
 
 def fit_ensemble(fitted: list[FittedModel]) -> FittedModel:
