@@ -14,6 +14,7 @@ Analyses (per cohort unless noted):
   boxes       coordinate search and hill-climb with numeric relative boxes scaled 0.5x / 1x / 2x
   recalens    ensemble recalibrated after averaging: clean metrics and C4 under attack
   thresholds  decision thresholds and abstention half-widths per model
+  feasible    hill-climb and coordinate search across feasible-set variants (one summary table)
   poisonseeds repeated poisoning draws (Cleveland)
   frozen      constrained evasion with ca/thal immutable (Cleveland)
   trigger     share of triggered records rejected by the plausibility check (C1)
@@ -463,6 +464,37 @@ def run_boxes(cohort: Cohort, models: list[FittedModel], seed: int) -> None:
     write(pd.DataFrame(rows), cohort.name, "box_sensitivity")
 
 
+def feasible_variants(cohort: Cohort) -> list[tuple[str, ConstraintConfig]]:
+    cfg = cohort.config
+    variants = [("declared", cfg)]
+    if cohort.name == "cleveland":
+        variants.append(("imaging_frozen", replace(cfg, immutable=list(cfg.immutable) + ["ca", "thal"])))
+    variants.append(("numeric_only", replace(
+        cfg, immutable=list(dict.fromkeys(cfg.immutable + list(cfg.categorical_codebooks))))))
+    for scale in (0.5, 2.0):
+        variants.append((f"boxes_x{scale:g}", replace(
+            cfg, relative_bounds={k: v * scale for k, v in cfg.relative_bounds.items()})))
+    return variants
+
+
+def run_feasible_summary(cohort: Cohort, models: list[FittedModel], seed: int) -> None:
+    rows = []
+    for variant, config in feasible_variants(cohort):
+        scoped = replace(cohort, config=config)
+        for m in models:
+            t = cohort.threshold(m)
+            _, hill = attack(scoped, m, t, constrained=True, seed=seed)
+            _, coord = coordinate(cohort, m, cohort.x, cohort.y, t, config=config)
+            rows.append({
+                "variant": variant, "model": m.name,
+                "hill_n_success": hill["n_success"], "hill_n_eligible": hill["n_eligible"], "hill_asr": hill["asr"],
+                "coord_n_success": coord["n_success"], "coord_n_eligible": coord["n_eligible"],
+                "coord_asr": coord["asr"],
+            })
+            log(f"feasible {variant} {m.name} hill={hill['asr']:.3f} coord={coord['asr']:.3f}")
+    write(pd.DataFrame(rows), cohort.name, "feasible_set_sensitivity")
+
+
 def run_recalibrated_ensemble(cohort: Cohort, clean: list[FittedModel], seed: int) -> None:
     data = cohort.data
     rows = []
@@ -666,7 +698,7 @@ def main() -> int:
     cohort = load_cohort(args.cohort)
     cleveland = cohort.name == "cleveland"
     available = ["budget", "adaptive", "drift", "basescore", "coordinate", "gradient", "advtrain", "trigger",
-                 "coordbudget", "boxes", "recalens", "thresholds"]
+                 "coordbudget", "boxes", "recalens", "thresholds", "feasible"]
     if cleveland:
         available += ["poisonseeds", "frozen", "ecebins", "stdl2", "integrity", "attackseeds"]
     todo = args.only or available
@@ -703,6 +735,8 @@ def main() -> int:
         run_coord_budget(cohort, clean)
     if "boxes" in todo:
         run_boxes(cohort, clean, args.seed)
+    if "feasible" in todo:
+        run_feasible_summary(cohort, clean, args.seed)
     if "recalens" in todo:
         run_recalibrated_ensemble(cohort, clean, args.seed)
     if "attackseeds" in todo:
