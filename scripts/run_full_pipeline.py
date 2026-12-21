@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Sequential ARCH pipeline (daemon-friendly):
-  multiseed -> evasion -> poisoning -> defenses -> manuscript
+  multiseed -> evasion -> poisoning -> defenses
 
 Logs to results/pipeline.log and results/pipeline_status.json
 """
@@ -18,14 +18,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 LOG = ROOT / "results" / "pipeline.log"
 STATUS = ROOT / "results" / "pipeline_status.json"
-PY = ROOT / ".venv" / "bin" / "python"
+PY = Path(sys.executable)
 
 STEPS = [
     ("multiseed_baselines", [str(PY), "experiments/run_multiseed_baselines.py", "--seeds", "5", "--bootstrap", "100"]),
     ("evasion", [str(PY), "experiments/run_evasion.py", "--n-restarts", "20", "--n-steps", "40"]),
     ("poisoning", [str(PY), "experiments/run_poisoning.py"]),
     ("defenses", [str(PY), "experiments/run_defenses.py"]),
-    ("manuscript", [str(PY), "scripts/build_manuscript.py"]),
 ]
 
 
@@ -44,7 +43,7 @@ def write_status(payload: dict) -> None:
 def main() -> int:
     # Freeze protocol marker
     protocol = ROOT / "PROTOCOL.md"
-    text = protocol.read_text()
+    text = protocol.read_text() if protocol.exists() else ""
     if "Frozen draft v0.1.0" in text:
         protocol.write_text(
             text.replace(

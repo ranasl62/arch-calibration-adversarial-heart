@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+message: "If you use ARCH, please cite this software and the associated paper when available."
+title: "ARCH: A Reproducible Protocol for Evaluating Calibration and Adversarial Resilience in Clinically Constrained Heart-Disease Predictors"
+version: 1.0.0
+date-released: "2026-12-21"
+repository-code: "https://github.com/ranasl62/arch-calibration-adversarial-heart"
+license: MIT
+type: software
+authors:
+  - family-names: "Hossain"
+    given-names: "Md Rana"
+    orcid: "https://orcid.org/0009-0005-5996-719X"
+    affiliation: "Independent Researcher, Detroit, Michigan, USA"
+abstract: >-
+  Evaluation of calibrated heart disease predictors under clinically constrained
+  evasion and data-poisoning attacks, with defenses spanning plausibility
+  validation, adversarial training, calibration-drift monitoring, and
+  risk-controlled abstention. Research and education only.
+keywords:
+  - adversarial robustness
+  - calibration
+  - heart disease
+  - tabular ML
+  - clinical feasibility constraints
+  - healthcare security

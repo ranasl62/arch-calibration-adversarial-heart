@@ -1,0 +1,36 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+dist/
+build/
+.venv/
+venv/
+.env
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+.idea/
+.vscode/
+.DS_Store
+
+# Data, outputs and manuscript are not part of the code repository
+/data/
+/results/
+/manuscript/
+/notebooks/
+/docs/
+*.zip
+
+# Private notes and manuscript tooling
+/STATUS.md
+/EXECUTION_PLAN.md
+/PROTOCOL.md
+/scripts/build_*.py
+/scripts/build_docx.sh
+/scripts/format_docx.py
+/scripts/table_utils.py
+/scripts/review_fix_20.py
+/scripts/watch_and_finish.sh
