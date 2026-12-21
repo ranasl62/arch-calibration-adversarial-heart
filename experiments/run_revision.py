@@ -6,6 +6,7 @@ Analyses (per cohort unless noted):
   adaptive    defense ablation against an attacker that targets the abstention band
   drift       KS drift-flag rate on batches with a varying share of attacked records
   basescore   attack guided by the uncalibrated base score, success on calibrated output
+  coordinate  greedy feasible coordinate search (stronger query attack), incl. C4 adaptive
   poisonseeds repeated poisoning draws (Cleveland)
   frozen      constrained evasion with ca/thal immutable (Cleveland)
   trigger     share of triggered records rejected by the plausibility check (C1)
@@ -30,7 +31,11 @@ from sklearn.metrics import roc_curve
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from arch.attacks.evasion import batched_hill_climb_attack, constrained_random_search_attack  # noqa: E402
+from arch.attacks.evasion import (  # noqa: E402
+    batched_hill_climb_attack,
+    constrained_random_search_attack,
+    coordinate_search_attack,
+)
 from arch.attacks.poisoning import feature_trigger_poison, label_flip_poison  # noqa: E402
 from arch.constraints.projector import ConstraintConfig, load_constraint_config  # noqa: E402
 from arch.data.io import load_brfss_external, load_uci_primary  # noqa: E402
@@ -249,6 +254,54 @@ def run_basescore(cohort: Cohort, models: list[FittedModel], seed: int) -> None:
     write(pd.DataFrame(rows), cohort.name, "base_score_attack")
 
 
+def run_coordinate(cohort: Cohort, models: list[FittedModel]) -> None:
+    x_train = cohort.data["x_train"]
+    bounds = (x_train.min(axis=0), x_train.max(axis=0))
+
+    numeric_only = replace(
+        cohort.config,
+        immutable=list(dict.fromkeys(cohort.config.immutable + list(cohort.config.categorical_codebooks))),
+    )
+    feasible_sets = (("declared", True, cohort.config), ("numeric_only", True, numeric_only),
+                     ("none", False, cohort.config))
+
+    def run(m: FittedModel, t: float, constrained: bool, config=cohort.config, margin: float = 0.0):
+        return coordinate_search_attack(
+            m, cohort.x, cohort.y, constrained=constrained, threshold=t,
+            feature_names=cohort.feature_names, bounds=bounds, config=config,
+            margin=margin, tie_model=uncalibrated(m),
+        )
+
+    rows = []
+    for m in models:
+        t = cohort.threshold(m)
+        for mutable, constrained, config in feasible_sets:
+            x_adv, info = run(m, t, constrained, config)
+            changed = (np.abs(x_adv - cohort.x) > 1e-9)[info["success_mask"]].sum(axis=1)
+            rows.append({
+                "model": m.name, "mutable_set": mutable, "constrained": constrained, **asr_row(info),
+                "std_l2_flips": std_l2(cohort, x_adv, info["success_mask"]),
+                "median_fields_changed": float(np.median(changed)) if changed.size else float("nan"),
+                "mean_queries": info["mean_queries"],
+            })
+            log(f"coordinate {m.name} {mutable} asr={info['asr']:.3f} q={info['mean_queries']:.0f}")
+    write(pd.DataFrame(rows), cohort.name, "coordinate_attack")
+
+    ensemble = models[-1]
+    t = cohort.threshold(ensemble)
+    margins = cohort.margins(ensemble, t)
+    rows = []
+    for attacker, margin in (("non_adaptive", 0.0), ("adaptive", margins[0])):
+        x_adv, info = run(ensemble, t, True, margin=margin)
+        rows.append({
+            "defense": "C4", "attacker": attacker, "target_margin": margin,
+            "raw_attack_asr": info["asr"],
+            **defense_outcome(cohort, ensemble, x_adv, t, "C4", margins),
+        })
+        log(f"coordinate C4 {attacker} asr={rows[-1]['asr']:.3f}")
+    write(pd.DataFrame(rows), cohort.name, "coordinate_defense")
+
+
 def hide_rate(model: FittedModel, x: np.ndarray, x_trig: np.ndarray, y: np.ndarray, t: float) -> float:
     detected = (predict_proba_positive(model, x) >= t) & (y == 1)
     trig_pred = predict_proba_positive(model, x_trig) >= t
@@ -417,7 +470,7 @@ def main() -> int:
 
     cohort = load_cohort(args.cohort)
     cleveland = cohort.name == "cleveland"
-    available = ["budget", "adaptive", "drift", "basescore", "trigger"]
+    available = ["budget", "adaptive", "drift", "basescore", "coordinate", "trigger"]
     if cleveland:
         available += ["poisonseeds", "frozen", "ecebins", "stdl2", "integrity"]
     todo = args.only or available
@@ -440,6 +493,8 @@ def main() -> int:
         run_drift(cohort, clean, args.seed, args.drift_batches, [60] if cleveland else [200, 2000])
     if "basescore" in todo:
         run_basescore(cohort, clean, args.seed)
+    if "coordinate" in todo:
+        run_coordinate(cohort, clean)
     if "trigger" in todo:
         run_trigger_plausibility(cohort, clean)
     if "poisonseeds" in todo:

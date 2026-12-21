@@ -1,8 +1,11 @@
+from pathlib import Path
+
 import numpy as np
 import pytest
 from sklearn.linear_model import LogisticRegression
 
-from arch.attacks.evasion import batched_hill_climb_attack
+from arch.attacks.evasion import batched_hill_climb_attack, coordinate_search_attack
+from arch.constraints.projector import load_constraint_config, project_features
 from arch.data.uci import FEATURE_NAMES
 from arch.evaluation.stats import newcombe_difference
 from arch.models.baselines import FittedModel, predict_proba_positive
@@ -37,6 +40,47 @@ def test_budget_keeps_every_row_inside_ball(toy_model):
     assert np.all(np.linalg.norm((x_adv - x) / scale, axis=1) <= 0.5 + 1e-9)
     _, free = attack(model, x, y)
     assert info["n_success"] <= free["n_success"]
+
+
+@pytest.fixture(scope="module")
+def cleveland_like():
+    rng = np.random.default_rng(1)
+    n = 200
+    x = np.column_stack([
+        rng.integers(30, 77, n), rng.integers(0, 2, n), rng.integers(1, 5, n), rng.integers(94, 200, n),
+        rng.integers(126, 400, n), rng.integers(0, 2, n), rng.integers(0, 3, n), rng.integers(90, 190, n),
+        rng.integers(0, 2, n), rng.uniform(0, 4, n).round(1), rng.integers(1, 4, n), rng.integers(0, 4, n),
+        rng.choice([3, 6, 7], n),
+    ]).astype(float)
+    y = ((x[:, 2] == 4) + (x[:, 11] > 0) + (x[:, 12] == 7) + rng.normal(0, 0.5, n) > 1.2).astype(int)
+    model = FittedModel("toy", LogisticRegression(max_iter=2000).fit(x, y), None)
+    return model, x[:60], y[:60], (x.min(axis=0), x.max(axis=0))
+
+
+def test_coordinate_search_stays_feasible_and_beats_hill_climb(cleveland_like):
+    model, x, y, bounds = cleveland_like
+    cfg = load_constraint_config(Path(__file__).resolve().parents[1] / "configs" / "constraints.yaml")
+    x_adv, info = coordinate_search_attack(
+        model, x, y, feature_names=FEATURE_NAMES, bounds=bounds, config=cfg, max_rounds=6,
+    )
+    reprojected = project_features(x_adv, x, feature_names=FEATURE_NAMES, config=cfg)
+    assert np.array_equal(reprojected, x_adv)
+    for name in cfg.immutable:
+        j = FEATURE_NAMES.index(name)
+        assert np.array_equal(x_adv[:, j], x[:, j])
+    _, hill = batched_hill_climb_attack(
+        model, x, y, constrained=True, n_restarts=4, n_steps=20, feature_names=FEATURE_NAMES, config=cfg,
+    )
+    assert info["n_success"] >= hill["n_success"]
+    assert 0 < info["mean_queries"] <= 6 * 80
+
+
+def test_coordinate_search_rejects_bad_arguments(cleveland_like):
+    model, x, y, bounds = cleveland_like
+    with pytest.raises(ValueError):
+        coordinate_search_attack(model, x, y, feature_names=FEATURE_NAMES, bounds=bounds, grid_size=1)
+    with pytest.raises(ValueError):
+        coordinate_search_attack(model, x[:, :5], y, feature_names=FEATURE_NAMES, bounds=bounds)
 
 
 def test_margin_successes_clear_the_band(toy_model):

@@ -155,6 +155,135 @@ def _attack_summary(
     }
 
 
+def _coordinate_candidates(
+    ref: np.ndarray,
+    bounds: tuple[np.ndarray, np.ndarray],
+    *,
+    constrained: bool,
+    feature_names: list[str],
+    config: ConstraintConfig | None,
+    grid_size: int,
+) -> list[tuple[int, np.ndarray]]:
+    """(feature index, per-row candidate values of shape (rows,)) for every single-field edit."""
+    lo, hi = bounds
+    rows = ref.shape[0]
+    immutable = set(config.immutable) if constrained and config else set()
+    codebooks = config.categorical_codebooks if constrained and config else {}
+    relative = config.relative_bounds if constrained and config else {}
+    out: list[tuple[int, np.ndarray]] = []
+    for j, name in enumerate(feature_names):
+        if name in immutable:
+            continue
+        if name in codebooks:
+            values = [np.full(rows, float(v)) for v in codebooks[name]]
+        elif name in relative:
+            r = relative[name]
+            values = [ref[:, j] + off for off in np.linspace(-r, r, grid_size)]
+        else:
+            values = [np.full(rows, v) for v in np.linspace(lo[j], hi[j], grid_size)]
+        out.extend((j, v) for v in values)
+    return out
+
+
+def coordinate_search_attack(
+    model: FittedModel,
+    x: np.ndarray,
+    y: np.ndarray,
+    *,
+    constrained: bool = True,
+    threshold: float = 0.5,
+    feature_names: list[str],
+    bounds: tuple[np.ndarray, np.ndarray],
+    config: ConstraintConfig | None = None,
+    grid_size: int = 11,
+    max_rounds: int = 12,
+    margin: float = 0.0,
+    tie_model: FittedModel | None = None,
+) -> tuple[np.ndarray, dict]:
+    """
+    Greedy feasible coordinate search: a deterministic query-based attack.
+
+    Each round evaluates every single-field edit of the current record (all codebook values
+    for categorical fields, ``grid_size`` points across the relative box or ``bounds`` for
+    numeric fields), projects each candidate, and keeps the edit that most increases the
+    attacker score. ``tie_model`` (e.g. the uncalibrated base model) breaks ties on flat
+    regions of an isotonic output; success is always judged on ``model``. The search stops
+    on success, when no edit improves the score, or after ``max_rounds`` rounds.
+    """
+    if grid_size < 2 or max_rounds < 1:
+        raise ValueError("grid_size must be >= 2 and max_rounds >= 1")
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=int)
+    if x.shape[0] != y.shape[0] or x.shape[1] != len(feature_names):
+        raise ValueError("x, y and feature_names have inconsistent shapes")
+
+    def proj(cand: np.ndarray, ref: np.ndarray) -> np.ndarray:
+        return project_features(
+            cand, ref, feature_names=feature_names, config=config, constrained=constrained
+        )
+
+    def objective(cand: np.ndarray, labels: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        prob = predict_proba_positive(model, cand)
+        score = np.where(labels == 1, 1.0 - prob, prob)
+        if tie_model is not None:
+            tie = predict_proba_positive(tie_model, cand)
+            score = score + 1e-4 * np.where(labels == 1, 1.0 - tie, tie)
+        return score, prob
+
+    def succeeded(prob: np.ndarray, labels: np.ndarray) -> np.ndarray:
+        return np.where(labels == 1, prob < threshold - margin, prob >= threshold + margin)
+
+    clean_pred = (predict_proba_positive(model, x) >= threshold).astype(int)
+    eligible = clean_pred == y
+    idx = np.flatnonzero(eligible)
+    x_adv = x.copy()
+    success = np.zeros(len(x), dtype=bool)
+    queries = np.zeros(len(x), dtype=int)
+
+    if idx.size:
+        ref = x[idx]
+        lab = y[idx]
+        cur = proj(ref, ref)
+        cur_score, cur_prob = objective(cur, lab)
+        done = succeeded(cur_prob, lab)
+        for _ in range(max_rounds):
+            live = np.flatnonzero(~done)
+            if live.size == 0:
+                break
+            cands = _coordinate_candidates(
+                ref[live], bounds, constrained=constrained, feature_names=feature_names,
+                config=config, grid_size=grid_size,
+            )
+            trials = np.repeat(cur[live][None], len(cands), axis=0)
+            for c, (j, values) in enumerate(cands):
+                trials[c, :, j] = values
+            flat = proj(trials.reshape(-1, x.shape[1]), np.tile(ref[live], (len(cands), 1)))
+            scores, probs = objective(flat, np.tile(lab[live], len(cands)))
+            scores = scores.reshape(len(cands), live.size)
+            probs = probs.reshape(len(cands), live.size)
+            queries[idx[live]] += len(cands)
+
+            best = np.argmax(scores, axis=0)
+            cols = np.arange(live.size)
+            improved = scores[best, cols] > cur_score[live] + 1e-12
+            move = live[improved]
+            cur[move] = flat.reshape(len(cands), live.size, -1)[best[improved], cols[improved]]
+            cur_score[move] = scores[best[improved], cols[improved]]
+            cur_prob[move] = probs[best[improved], cols[improved]]
+            done[live[~improved]] = True
+            done[move] |= succeeded(cur_prob[move], lab[move])
+
+        flipped = succeeded(cur_prob, lab)
+        x_adv[idx] = cur
+        success[idx] = flipped
+
+    if constrained:
+        x_adv = proj(x_adv, x)
+    summary = _attack_summary(x, x_adv, eligible, success, eligible.copy(), constrained)
+    summary["mean_queries"] = float(queries[idx].mean()) if idx.size else 0.0
+    return x_adv, summary
+
+
 def batched_hill_climb_attack(
     model: FittedModel,
     x: np.ndarray,
