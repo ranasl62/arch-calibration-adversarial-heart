@@ -1,0 +1,44 @@
+# Baseline models and calibration as implemented in src/arch/models/baselines.py.
+# Hyperparameters are fixed (no search); calibration is fit on the held-out calibration fold only.
+
+seed: 42
+n_seeds: 10
+
+models:
+  logistic_regression:
+    library: scikit-learn
+    scaler: standard
+    params: {penalty: l2, C: 1.0, class_weight: balanced, max_iter: 2000}
+  gradient_boosted_trees:
+    library: scikit-learn
+    estimator: GradientBoostingClassifier
+    params: {n_estimators: 100, learning_rate: 0.1, max_depth: 3}
+  neural_network:
+    library: scikit-learn
+    scaler: standard
+    params: {hidden_layer_sizes: [64, 32], activation: relu, solver: adam, alpha: 0.0001,
+             max_iter: 500, early_stopping: true, validation_fraction: 0.15}
+  calibrated_ensemble:
+    family: ensemble
+    rule: mean of calibrated member probabilities
+    members:
+      - logistic_regression
+      - gradient_boosted_trees
+      - neural_network
+
+calibration:
+  methods:
+    - isotonic
+    - platt
+  apply_on: calibration_fold
+  never_on: test
+
+metrics:
+  discrimination:
+    - auroc
+  calibration:
+    - brier
+    - ece
+  bootstrap:
+    n_resamples: 1000
+    confidence: 0.95
