@@ -47,7 +47,7 @@ from arch.attacks.evasion import (  # noqa: E402
 )
 from arch.attacks.gradient import differentiable_bases, pgd_attack  # noqa: E402
 from arch.attacks.poisoning import feature_trigger_poison, label_flip_poison  # noqa: E402
-from arch.constraints.projector import ConstraintConfig, load_constraint_config  # noqa: E402
+from arch.constraints.projector import ConstraintConfig, load_constraint_config, project_features  # noqa: E402
 from arch.data.io import load_brfss_external, load_uci_primary  # noqa: E402
 from arch.data.uci import FEATURE_NAMES  # noqa: E402
 from arch.defenses.stack import (  # noqa: E402
@@ -391,13 +391,14 @@ def adversarial_bundle(
         x_src, y_src = x_tr[sub], y_tr[sub]
     else:
         x_src, y_src = x_tr, y_tr
+    start = project_features(x_src, x_src, feature_names=cohort.feature_names, config=cohort.config)
     members = list(clean[:3])
     pool = {m.name: ([], []) for m in members}
     for r in range(1, rounds + 1):
         estimators = build_estimators(seed=seed)
         for i, m in enumerate(members):
             x_adv, info = coordinate(cohort, m, x_src, y_src, cohort.threshold(m))
-            moved = np.any(np.abs(x_adv - x_src) > 1e-9, axis=1)
+            moved = np.any(np.abs(x_adv - start) > 1e-9, axis=1)
             pool[m.name][0].append(x_adv[moved])
             pool[m.name][1].append(y_src[moved])
             log(f"advtrain round {r} {m.name}: {int(moved.sum())} adversarial rows ({info['n_success']} flips)")

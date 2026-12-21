@@ -1,7 +1,7 @@
 cff-version: 1.2.0
 message: "If you use ARCH, please cite this software and the associated paper when available."
 title: "ARCH: A Reproducible Protocol for Evaluating Calibration and Adversarial Resilience in Clinically Constrained Heart-Disease Predictors"
-version: 1.5.0
+version: 1.6.0
 date-released: "2026-12-21"
 doi: "10.5281/zenodo.25484921"
 repository-code: "https://github.com/ranasl62/arch-calibration-adversarial-heart"
