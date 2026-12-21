@@ -8,6 +8,8 @@ Analyses (per cohort unless noted):
   basescore   attack guided by the uncalibrated base score, success on calibrated output
   coordinate  greedy feasible coordinate search (stronger query attack), incl. C4 adaptive
   attackseeds hill-climb ASR across ten attack seeds (Cleveland)
+  gradient    white-box PGD on differentiable base scores (transfer for trees)
+  advtrain    adversarial training on coordinate-search examples, then adaptive re-attack
   poisonseeds repeated poisoning draws (Cleveland)
   frozen      constrained evasion with ca/thal immutable (Cleveland)
   trigger     share of triggered records rejected by the plausibility check (C1)
@@ -28,6 +30,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import ks_2samp
 from sklearn.metrics import roc_curve
+from sklearn.model_selection import StratifiedShuffleSplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -37,6 +40,7 @@ from arch.attacks.evasion import (  # noqa: E402
     constrained_random_search_attack,
     coordinate_search_attack,
 )
+from arch.attacks.gradient import differentiable_bases, pgd_attack  # noqa: E402
 from arch.attacks.poisoning import feature_trigger_poison, label_flip_poison  # noqa: E402
 from arch.constraints.projector import ConstraintConfig, load_constraint_config  # noqa: E402
 from arch.data.io import load_brfss_external, load_uci_primary  # noqa: E402
@@ -53,6 +57,7 @@ from arch.models.baselines import (  # noqa: E402
     FittedModel,
     build_estimators,
     fit_calibrated,
+    fit_ensemble,
     predict_proba_positive,
     train_bundle,
     uncalibrated,
@@ -273,10 +278,26 @@ def run_attack_seeds(cohort: Cohort, models: list[FittedModel], n_seeds: int = 1
     write(summary, cohort.name, "attack_seeds")
 
 
-def run_coordinate(cohort: Cohort, models: list[FittedModel]) -> None:
+def train_bounds(cohort: Cohort) -> tuple[np.ndarray, np.ndarray]:
     x_train = cohort.data["x_train"]
-    bounds = (x_train.min(axis=0), x_train.max(axis=0))
+    return x_train.min(axis=0), x_train.max(axis=0)
 
+
+def fields_changed(cohort: Cohort, x_adv: np.ndarray, mask: np.ndarray) -> float:
+    changed = (np.abs(x_adv - cohort.x) > 1e-9)[mask].sum(axis=1)
+    return float(np.median(changed)) if changed.size else float("nan")
+
+
+def coordinate(cohort: Cohort, model: FittedModel, x: np.ndarray, y: np.ndarray, threshold: float, *,
+               constrained: bool = True, config: ConstraintConfig | None = None, margin: float = 0.0):
+    return coordinate_search_attack(
+        model, x, y, constrained=constrained, threshold=threshold,
+        feature_names=cohort.feature_names, bounds=train_bounds(cohort), config=config or cohort.config,
+        margin=margin, tie_model=uncalibrated(model),
+    )
+
+
+def run_coordinate(cohort: Cohort, models: list[FittedModel]) -> None:
     numeric_only = replace(
         cohort.config,
         immutable=list(dict.fromkeys(cohort.config.immutable + list(cohort.config.categorical_codebooks))),
@@ -288,22 +309,17 @@ def run_coordinate(cohort: Cohort, models: list[FittedModel]) -> None:
     feasible_sets += [("numeric_only", True, numeric_only), ("none", False, cohort.config)]
 
     def run(m: FittedModel, t: float, constrained: bool, config=cohort.config, margin: float = 0.0):
-        return coordinate_search_attack(
-            m, cohort.x, cohort.y, constrained=constrained, threshold=t,
-            feature_names=cohort.feature_names, bounds=bounds, config=config,
-            margin=margin, tie_model=uncalibrated(m),
-        )
+        return coordinate(cohort, m, cohort.x, cohort.y, t, constrained=constrained, config=config, margin=margin)
 
     rows = []
     for m in models:
         t = cohort.threshold(m)
         for mutable, constrained, config in feasible_sets:
             x_adv, info = run(m, t, constrained, config)
-            changed = (np.abs(x_adv - cohort.x) > 1e-9)[info["success_mask"]].sum(axis=1)
             rows.append({
                 "model": m.name, "mutable_set": mutable, "constrained": constrained, **asr_row(info),
                 "std_l2_flips": std_l2(cohort, x_adv, info["success_mask"]),
-                "median_fields_changed": float(np.median(changed)) if changed.size else float("nan"),
+                "median_fields_changed": fields_changed(cohort, x_adv, info["success_mask"]),
                 "mean_queries": info["mean_queries"],
             })
             log(f"coordinate {m.name} {mutable} asr={info['asr']:.3f} q={info['mean_queries']:.0f}")
@@ -322,6 +338,89 @@ def run_coordinate(cohort: Cohort, models: list[FittedModel]) -> None:
         })
         log(f"coordinate C4 {attacker} asr={rows[-1]['asr']:.3f}")
     write(pd.DataFrame(rows), cohort.name, "coordinate_defense")
+
+
+def run_gradient(cohort: Cohort, models: list[FittedModel]) -> None:
+    transfer = differentiable_bases(models[-1])
+    feasible_sets = [("declared", True, cohort.config)]
+    if cohort.name == "cleveland":
+        feasible_sets.append(("imaging_frozen", True,
+                              replace(cohort.config, immutable=list(cohort.config.immutable) + ["ca", "thal"])))
+    feasible_sets.append(("none", False, cohort.config))
+    rows = []
+    for m in models:
+        own = differentiable_bases(m)
+        if not own:
+            source, sources = "transfer from LR and NN", transfer
+        elif m is models[-1]:
+            source, sources = "LR and NN members", own
+        else:
+            source, sources = "own gradient", own
+        t = cohort.threshold(m)
+        for mutable, constrained, config in feasible_sets:
+            x_adv, info = pgd_attack(
+                m, cohort.x, cohort.y, gradient_sources=sources, constrained=constrained, threshold=t,
+                feature_names=cohort.feature_names, bounds=train_bounds(cohort),
+                norm_scale=cohort.norm_scale, config=config,
+            )
+            rows.append({
+                "model": m.name, "mutable_set": mutable, "gradient_source": source, **asr_row(info),
+                "std_l2_flips": std_l2(cohort, x_adv, info["success_mask"]),
+                "median_fields_changed": fields_changed(cohort, x_adv, info["success_mask"]),
+                "mean_steps": info["mean_steps"],
+            })
+            log(f"gradient {m.name} {mutable} asr={info['asr']:.3f}")
+    write(pd.DataFrame(rows), cohort.name, "gradient_attack")
+
+
+def adversarial_bundle(
+    cohort: Cohort, clean: list[FittedModel], seed: int, max_rows: int | None, rounds: int
+) -> list[FittedModel]:
+    data = cohort.data
+    x_tr, y_tr = data["x_train"], data["y_train"]
+    if max_rows is not None and len(y_tr) > max_rows:
+        splitter = StratifiedShuffleSplit(n_splits=1, train_size=max_rows, random_state=seed)
+        sub, _ = next(splitter.split(x_tr, y_tr))
+        x_src, y_src = x_tr[sub], y_tr[sub]
+    else:
+        x_src, y_src = x_tr, y_tr
+    members = list(clean[:3])
+    pool = {m.name: ([], []) for m in members}
+    for r in range(1, rounds + 1):
+        estimators = build_estimators(seed=seed)
+        for i, m in enumerate(members):
+            x_adv, info = coordinate(cohort, m, x_src, y_src, cohort.threshold(m))
+            moved = np.any(np.abs(x_adv - x_src) > 1e-9, axis=1)
+            pool[m.name][0].append(x_adv[moved])
+            pool[m.name][1].append(y_src[moved])
+            log(f"advtrain round {r} {m.name}: {int(moved.sum())} adversarial rows ({info['n_success']} flips)")
+            members[i] = fit_calibrated(
+                m.name, estimators[m.name], np.vstack([x_tr, *pool[m.name][0]]),
+                np.concatenate([y_tr, *pool[m.name][1]]), data["x_calib"], data["y_calib"],
+            )
+    members.append(fit_ensemble(members))
+    return members
+
+
+def run_advtrain(cohort: Cohort, clean: list[FittedModel], seed: int, max_rows: int | None, rounds: int) -> None:
+    hardened = adversarial_bundle(cohort, clean, seed, max_rows, rounds)
+    x_test, y_test = cohort.data["x_test"], cohort.data["y_test"]
+    rows = []
+    for training, bundle in (("standard", clean), ("adversarial", hardened)):
+        for m in bundle:
+            t = cohort.threshold(m)
+            clean_metrics = summarize_predictions(y_test, predict_proba_positive(m, x_test), n_bootstrap=0)
+            _, coord = coordinate(cohort, m, cohort.x, cohort.y, t)
+            _, hill = attack(cohort, m, t, constrained=True, seed=seed)
+            rows.append({
+                "training": training, "rounds": rounds if training == "adversarial" else 0, "model": m.name,
+                **{k: clean_metrics[k]["estimate"] for k in ("auroc", "brier", "ece")},
+                "coord_n_success": coord["n_success"], "coord_n_eligible": coord["n_eligible"],
+                "coord_asr": coord["asr"], "hill_n_success": hill["n_success"],
+                "hill_n_eligible": hill["n_eligible"], "hill_asr": hill["asr"],
+            })
+            log(f"advtrain {training} {m.name} coord={coord['asr']:.3f} hill={hill['asr']:.3f}")
+    write(pd.DataFrame(rows), cohort.name, "adversarial_training")
 
 
 def hide_rate(model: FittedModel, x: np.ndarray, x_trig: np.ndarray, y: np.ndarray, t: float) -> float:
@@ -488,11 +587,14 @@ def main() -> int:
     parser.add_argument("--only", nargs="*", default=None, help="subset of analyses to run")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--drift-batches", type=int, default=500)
+    parser.add_argument("--advtrain-rows", type=int, default=5000,
+                        help="training records attacked for adversarial training (cohorts larger than this)")
+    parser.add_argument("--advtrain-rounds", type=int, default=3)
     args = parser.parse_args()
 
     cohort = load_cohort(args.cohort)
     cleveland = cohort.name == "cleveland"
-    available = ["budget", "adaptive", "drift", "basescore", "coordinate", "trigger"]
+    available = ["budget", "adaptive", "drift", "basescore", "coordinate", "gradient", "advtrain", "trigger"]
     if cleveland:
         available += ["poisonseeds", "frozen", "ecebins", "stdl2", "integrity", "attackseeds"]
     todo = args.only or available
@@ -517,6 +619,10 @@ def main() -> int:
         run_basescore(cohort, clean, args.seed)
     if "coordinate" in todo:
         run_coordinate(cohort, clean)
+    if "gradient" in todo:
+        run_gradient(cohort, clean)
+    if "advtrain" in todo:
+        run_advtrain(cohort, clean, args.seed, args.advtrain_rows, args.advtrain_rounds)
     if "attackseeds" in todo:
         run_attack_seeds(cohort, clean)
     if "trigger" in todo:
