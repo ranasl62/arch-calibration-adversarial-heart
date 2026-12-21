@@ -5,7 +5,8 @@
 Code for evaluating isotonic-calibrated heart-disease predictors under clinically constrained evasion and training-time poisoning, with a stack of defenses that preserve discrimination and calibration.
 
 **Author:** Md Rana Hossain ([ORCID](https://orcid.org/0009-0005-5996-719X))  
-**Repository:** https://github.com/ranasl62/arch-calibration-adversarial-heart
+**Repository:** https://github.com/ranasl62/arch-calibration-adversarial-heart  
+**Archive:** [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25484921.svg)](https://doi.org/10.5281/zenodo.25484921)
 
 Research and education software only. It is **not** a clinical product and must not be used for patient care.
 
